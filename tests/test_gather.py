@@ -9,7 +9,7 @@ from discord.ext.commands import run_converters
 from redbot.core import commands
 from redbot.pytest.core import *  # noqa: F401,F403
 
-from gather.gather import ACCESS, DoneView, Gather, JoinView, LeaveView, PickView
+from gather.gather import ACCESS, BLOCKED, DoneView, Gather, JoinView, LeaveView, PickView
 
 ALL = discord.Permissions.all()
 VIEW = discord.Permissions(view_channel=True)
@@ -328,7 +328,7 @@ async def test_secret_channel_lifecycle(env):
 async def test_gatheradd(env):
     friend, blocked = Member(6, env.guild), Member(7, env.guild)
     _, channel = await make_secret(env, friend)
-    channel.overwrites[blocked] = discord.PermissionOverwrite(view_channel=False)
+    channel.overwrites[blocked] = discord.PermissionOverwrite(send_messages=False)
     assert (await slash(env, "gatheradd", env.author))[0].startswith("Run this inside")
     text, view = await slash(env, "gatheradd", friend, channel)
     assert "Only the person" in text and view is None
@@ -339,11 +339,53 @@ async def test_gatheradd(env):
     text = await view.on_pick(None, [*new, friend, blocked])
     assert text.startswith("Added 2.") and "skipped" in text
     assert all(channel.overwrites[m] == ACCESS for m in new)
-    assert channel.overwrites[blocked].view_channel is False
+    assert channel.overwrites[blocked] == discord.PermissionOverwrite(send_messages=False)
     channel.send.assert_awaited_once()
 
     channel.set_permissions = AsyncMock(side_effect=NOT_FOUND)
     assert "couldn't be added" in await view.on_pick(None, [Member(10, env.guild)])
+
+
+async def test_gatherremove_blocks_until_added_back(env):
+    channel = await gather(env)
+    (message_id,) = await message_ids(env, channel)
+    member = Member(6, env.guild)
+    await press(env, member, message_id)
+    channel.send.reset_mock()
+    assert "Only the person" in (await slash(env, "gatherremove", member, channel))[0]
+    assert (await slash(env, "gatherremove", env.author))[0].startswith("Run this inside")
+
+    _, view = await slash(env, "gatherremove", env.author, channel)
+    assert await view.on_pick(interaction(env, env.author), [member]) == "Removed 1."
+    assert channel.overwrites[member] == BLOCKED
+    channel.send.assert_not_awaited()
+    assert "can't join" in (await press(env, member, message_id))[0]
+    env.ctx.channel.sent[message_id].components = []
+    await react(env, member, message_id)
+    assert channel.overwrites[member] == BLOCKED
+
+    _, view = await slash(env, "gatheradd", env.author, channel)
+    assert await view.on_pick(None, [member]) == "Added 1."
+    assert channel.overwrites[member] == ACCESS
+
+
+async def test_gatherremove_skips_protected_people(env):
+    channel = await gather(env)
+    admin, custom, outsider = (Member(i, env.guild) for i in (6, 7, 8))
+    channel.perms[admin] = ALL
+    channel.overwrites[admin] = ACCESS
+    channel.overwrites[custom] = discord.PermissionOverwrite(view_channel=True)
+    before = dict(channel.overwrites)
+    _, view = await slash(env, "gatherremove", admin, channel)
+    text = await view.on_pick(
+        interaction(env, admin), [admin, env.author, env.guild.me, custom, outsider]
+    )
+    assert text.startswith("Removed 0.") and "I skip" in text
+    assert channel.overwrites == before
+
+    channel.overwrites[outsider] = ACCESS
+    channel.set_permissions = AsyncMock(side_effect=NOT_FOUND)
+    assert "couldn't be removed" in await view.on_pick(interaction(env, admin), [outsider])
 
 
 async def test_picker_ignores_people_outside_the_server(env, monkeypatch):
@@ -368,7 +410,7 @@ async def test_slash_commands_respect_disabled_cog(env):
     env.bot.cog_disabled_in_guild.return_value = True
     assert not await env.cog.interaction_check(call)
     names = {c.name: c for c in env.cog.get_app_commands()}
-    assert set(names) == {"gathersecret", "gatheradd"}
+    assert set(names) == {"gathersecret", "gatheradd", "gatherremove"}
     assert all(c.guild_only for c in names.values())
 
 

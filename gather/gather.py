@@ -6,6 +6,8 @@ ACCESS = discord.PermissionOverwrite(
 )
 
 
+BLOCKED = discord.PermissionOverwrite(view_channel=False)
+
 READ_ONLY = dict(
     send_messages=False,
     send_messages_in_threads=False,
@@ -145,6 +147,20 @@ class Gather(commands.Cog):
     async def can_manage(self, channel, member):
         creator = await self.config.channel(channel).creator()
         return member.id == creator or channel.permissions_for(member).manage_channels
+
+    async def manage_people(self, interaction, question, on_pick):
+        if not await self.is_gather(interaction.channel):
+            text = "Run this inside an active gather channel."
+        elif not await self.can_manage(interaction.channel, interaction.user):
+            text = "Only the person who created this channel or an admin can do that."
+        else:
+            await interaction.response.send_message(
+                f"{question} Pick everyone, then close the menu.",
+                view=PickView(on_pick),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(text, ephemeral=True)
 
     async def is_gather(self, channel):
         return channel.id in (await self.config.guild(channel.guild).channels()).values()
@@ -312,21 +328,13 @@ class Gather(commands.Cog):
     async def gatheradd(self, interaction):
         """Add people to this gather channel."""
         channel = interaction.channel
-        if not await self.is_gather(channel):
-            text = "Run this inside an active gather channel."
-        elif not await self.can_manage(channel, interaction.user):
-            text = "Only the person who created this channel or an admin can do that."
-        else:
-            text = None
-        if text is not None:
-            await interaction.response.send_message(text, ephemeral=True)
-            return
 
         async def add(interaction, members):
             added = []
             failed = False
             for member in members:
-                if member.bot or not channel.overwrites_for(member).is_empty():
+                overwrite = channel.overwrites_for(member)
+                if member.bot or not (overwrite.is_empty() or overwrite == BLOCKED):
                     continue
                 try:
                     await self.give_access(channel, member)
@@ -338,16 +346,49 @@ class Gather(commands.Cog):
                 await self.welcome(channel, added)
             text = f"Added {len(added)}."
             if len(added) < len(members):
-                text += " I skipped bots and people already in or blocked from this channel."
+                text += " I skipped bots, people already in, and people with custom permissions."
             if failed:
                 text += " Some people couldn't be added. I may be missing permissions."
             return text
 
-        await interaction.response.send_message(
-            "Who should be added? Pick everyone, then close the menu.",
-            view=PickView(add),
-            ephemeral=True,
-        )
+        await self.manage_people(interaction, "Who should be added?", add)
+
+    @app_commands.command()
+    @app_commands.guild_only()
+    async def gatherremove(self, interaction):
+        """Remove people from this gather channel. They can't rejoin unless added back."""
+        channel = interaction.channel
+
+        async def remove(interaction, members):
+            creator = await self.config.channel(channel).creator()
+            removed = 0
+            failed = False
+            for member in members:
+                if (
+                    member.bot
+                    or member.id in (creator, interaction.user.id)
+                    or channel.overwrites_for(member) != ACCESS
+                ):
+                    continue
+                try:
+                    await channel.set_permissions(
+                        member, overwrite=BLOCKED, reason=f"gatherremove by {interaction.user}"
+                    )
+                except discord.HTTPException:
+                    failed = True
+                else:
+                    removed += 1
+            text = f"Removed {removed}."
+            if removed < len(members):
+                text += (
+                    " I skip you, the creator, bots, people who didn't join through me, "
+                    "and people with custom permissions."
+                )
+            if failed:
+                text += " Some people couldn't be removed. I may be missing permissions."
+            return text
+
+        await self.manage_people(interaction, "Who should be removed?", remove)
 
     @commands.command()
     @commands.guild_only()

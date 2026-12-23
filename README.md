@@ -26,7 +26,7 @@ Update with `!cog update`.
 
 `/gathersecret surprise-party` privately asks you to pick people, then creates a channel with only them in it. Nothing is posted anywhere else. The server owner and administrators can still see the channel.
 
-`/gatheradd`, run inside a gather channel, adds more people. It works for the person who created the channel and anyone with Manage Channels.
+`/gatheradd`, run inside a gather channel, adds more people, and `/gatherremove` removes them without announcing it. Someone who was removed can't join again until they are added back with `/gatheradd`. Both work for the person who created the channel and anyone with Manage Channels.
 
 `!gatherconfig category <category>` sets where new channels are created (admins, or anyone with Manage Channels). Without a category, it goes back to using the category where `!gather` is run.
 
