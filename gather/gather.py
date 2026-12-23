@@ -1,5 +1,6 @@
 import discord
 from redbot.core import Config, app_commands, commands
+from redbot.core.utils.views import SimpleMenu
 
 ACCESS = discord.PermissionOverwrite(
     view_channel=True, send_messages=True, read_message_history=True
@@ -161,6 +162,46 @@ class Gather(commands.Cog):
             )
             return
         await interaction.response.send_message(text, ephemeral=True)
+
+    async def describe(self, channel, secret):
+        guild = channel.guild
+        data = await self.config.channel(channel).all()
+        if data["added"]:
+            kind = "Existing channel"
+        elif secret:
+            kind = "Secret"
+        else:
+            kind = "Open"
+        if data["creator"] is None:
+            creator = "Not recorded"
+        else:
+            member = guild.get_member(data["creator"])
+            creator = (
+                discord.utils.escape_markdown(member.display_name)
+                if member
+                else "Left the server"
+            )
+        people = [
+            guild.get_member(target.id)
+            for target, overwrite in channel.overwrites.items()
+            if overwrite.view_channel
+        ]
+        joined = sum(1 for member in people if member is not None and not member.bot)
+        lines = [
+            f"Gather channels in {guild.name}",
+            f"**Name:** {channel.mention}",
+            f"**Type:** {kind}",
+            f"**Created by:** {creator}",
+            f"**Joined:** {joined}",
+            f"**Made:** {discord.utils.format_dt(channel.created_at, 'D')}",
+        ]
+        if data["listing"]:
+            board_id, message_id = data["listing"]
+            url = f"https://discord.com/channels/{guild.id}/{board_id}/{message_id}"
+            lines.append(f"[Join message]({url})")
+        else:
+            lines.append("**Listed:** No")
+        return "\n".join(lines)
 
     async def is_gather(self, channel):
         return channel.id in (await self.config.guild(channel.guild).channels()).values()
@@ -528,6 +569,42 @@ class Gather(commands.Cog):
         else:
             await self.unlist_channel(ctx.guild, channel.id)
         await ctx.send(f"Took {channel.mention} off the list.")
+
+    @gatherconfig.command(name="list")
+    async def gatherconfig_list(self, ctx):
+        """DM you all active gather channels that you can see."""
+        channels = await self.config.guild(ctx.guild).channels()
+        pages = []
+        hidden = deleted = 0
+        for channel_id in sorted(set(channels.values())):
+            channel = ctx.guild.get_channel(channel_id)
+            if channel is None:
+                deleted += 1
+            elif not channel.permissions_for(ctx.author).view_channel:
+                hidden += 1
+            else:
+                pages.append(await self.describe(channel, str(channel_id) in channels))
+        notes = ""
+        if hidden:
+            notes += f"\n{hidden} more that you can't access"
+        if deleted:
+            notes += f"\n{deleted} deleted: run {ctx.clean_prefix}gatherconfig cleanup"
+        if not pages:
+            await ctx.send(f"There are no active gather channels to show.{notes}")
+            return
+        color = await ctx.embed_color()
+        embeds = [
+            discord.Embed(description=page, color=color).set_footer(
+                text=f"Page {number}/{len(pages)}{notes}"
+            )
+            for number, page in enumerate(pages, 1)
+        ]
+        try:
+            await SimpleMenu(embeds).start_dm(ctx.author)
+        except discord.HTTPException:
+            await ctx.send("I couldn't DM you. Please allow DMs from this server and try again.")
+        else:
+            await ctx.send("I sent you the list in a DM.")
 
     @gatherconfig.command(name="cleanup")
     async def gatherconfig_cleanup(self, ctx):

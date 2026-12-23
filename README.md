@@ -40,6 +40,8 @@ Update with `!cog update`.
 
 `!gatherconfig add <channel>` lists an existing channel, which lets anyone who can see the list join it. `!gatherdone` refuses channels added this way. `!gatherconfig remove <channel>` takes a channel off the list and leaves its members alone.
 
+`!gatherconfig list` DMs you a menu of the active gather channels you can see, one per page: whether it is open, secret or an existing channel, who created it, how many people joined, when it was made and where it is listed. Archived channels are not included.
+
 `!gatherconfig cleanup` removes data left behind by channels deleted while the bot was offline (admins, or anyone with Manage Channels).
 
 The bot needs these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Read Message History. Archiving also needs Create Public Threads, Create Private Threads and Send Messages in Threads, because Discord only lets a bot deny permissions it has. It also needs the Message Content intent.

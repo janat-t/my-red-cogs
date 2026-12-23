@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import itertools
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock
@@ -20,6 +21,7 @@ class Channel:
     def __init__(self, id, guild, name="c", category=None, overwrites=None):
         self.id, self.guild, self.name, self.category = id, guild, name, category
         self.mention = f"<#{id}>"
+        self.created_at = datetime.datetime(2026, 12, 23, tzinfo=datetime.timezone.utc)
         self.overwrites = dict(overwrites or {})
         self.perms = {}
         self.deleted_messages = []
@@ -61,11 +63,15 @@ class Member:
     def __init__(self, id, guild, bot=False):
         self.id, self.guild, self.bot, self.roles = id, guild, bot, []
         self.mention = f"<@{id}>"
+        self.display_name = f"user_{id}"
+        self.send = AsyncMock()
+        guild.members[id] = self
 
 
 class Guild:
     def __init__(self):
-        self.id, self.owner_id = 1, 0
+        self.id, self.owner_id, self.name = 1, 0, "Friends"
+        self.members = {}
         self.ids = itertools.count(1000)
         self.channels = {}
         self.default_role = Member(1, self)
@@ -76,6 +82,9 @@ class Guild:
         return self.channels.get(id)
 
     get_channel_or_thread = get_channel
+
+    def get_member(self, id):
+        return self.members.get(id)
 
     def add(self, name, **kwargs):
         channel = Channel(next(self.ids), self, name, **kwargs)
@@ -563,6 +572,44 @@ async def test_cleanup(env, board):
     assert await env.config.guild(env.guild).archive() is None
     assert await env.config.guild(env.guild).board() == board.id
     assert (await call(env, "gatherconfig_cleanup")).endswith(": 0.")
+
+
+async def test_list(env, board):
+    env.ctx.embed_color = AsyncMock(return_value=discord.Color.red())
+    assert "no active" in await call(env, "gatherconfig_list")
+
+    opened = await gather(env)
+    _, secret = await make_secret(env, Member(6, env.guild))
+    await make_secret(env, Member(7, env.guild))
+    gone = await gather(env)
+    added = existing_channel(env)
+    await call(env, "gatherconfig_add", channel=added)
+    del env.guild.channels[gone.id]
+    for channel in (opened, secret):
+        channel.perms[env.author] = ALL
+
+    async def show():
+        assert await call(env, "gatherconfig_list") == "I sent you the list in a DM."
+        return env.author.send.call_args.kwargs["view"].source.entries
+
+    pages = await show()
+    assert env.author.send.call_args.kwargs["embed"].footer.text.startswith("Page 1/3")
+    assert len(pages) == 3
+    notes = pages[0].footer.text
+    assert "1 more that you can't access" in notes and "1 deleted" in notes
+    first, second, third = (page.description for page in pages)
+    listing = await env.config.channel(opened).listing()
+    assert f"**Name:** {opened.mention}\n**Type:** Open\n**Created by:** user\\_5" in first
+    assert "**Joined:** 1" in first and f"/1/{board.id}/{listing[1]})" in first
+    assert "**Type:** Secret" in second and "**Joined:** 2" in second
+    assert "**Listed:** No" in second
+    assert "**Type:** Existing channel\n**Created by:** Not recorded" in third
+
+    del env.guild.members[5]
+    assert "Left the server" in (await show())[0].description
+
+    env.author.send.side_effect = NOT_FOUND
+    assert "couldn't DM you" in await call(env, "gatherconfig_list")
 
 
 async def test_category_setting(env):
