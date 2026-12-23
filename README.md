@@ -38,7 +38,7 @@ Update with `!cog update`.
 
 `!gatherconfig board <channel>` also lists every new `!gather` channel in that channel, with its own Join button. A listing disappears when its channel is deleted or archived. Without a channel, new ones are no longer listed.
 
-`!gatherconfig add <channel>` lists an existing channel, which lets anyone who can see the list join it. `!gatherdone` refuses channels added this way. `!gatherconfig remove <channel>` takes a channel off the list and leaves its members alone.
+`!gatherconfig add <channels...>` lists one or more existing channels, which lets anyone who can see the list join them. `!gatherdone` refuses channels added this way. `!gatherconfig remove <channels...>` takes channels off the list and leaves their members alone.
 
 `!gatherconfig list` DMs you a menu of the active gather channels you can see, one per page: whether it is open, secret or an existing channel, who created it, how many people joined, when it was made and where it is listed. Archived channels are not included.
 

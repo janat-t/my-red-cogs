@@ -119,6 +119,16 @@ async def call(env, command, **kwargs):
     return env.ctx.send.call_args.args[0]
 
 
+async def add(env, *channels):
+    await Gather.gatherconfig_add.callback(env.cog, env.ctx, *channels)
+    return env.ctx.send.call_args.args[0]
+
+
+async def remove(env, *channels):
+    await Gather.gatherconfig_remove.callback(env.cog, env.ctx, *channels)
+    return env.ctx.send.call_args.args[0]
+
+
 async def gather(env, name="beach"):
     before = set(env.guild.channels)
     await call(env, "gather", name=name)
@@ -445,11 +455,11 @@ async def test_board_needs_permissions(env):
 
 async def test_add_and_remove_existing_channel(env, board):
     channel = existing_channel(env)
-    await call(env, "gatherconfig_add", channel=channel)
+    await add(env, channel)
     (listing,) = board.sent
     assert board.sent[listing].text == "**#book-club**"
     assert await env.config.channel(channel).added() is True
-    assert "already listed" in await call(env, "gatherconfig_add", channel=channel)
+    assert "already listed" in await add(env, channel)
     member = Member(6, env.guild)
     await press(env, member, listing)
 
@@ -458,30 +468,70 @@ async def test_add_and_remove_existing_channel(env, board):
     assert "won't close" in inside.send.call_args.args[0]
     assert "view" not in inside.send.call_args.kwargs
 
-    await call(env, "gatherconfig_remove", channel=channel)
+    await remove(env, channel)
     assert board.deleted_messages == [listing] and channel.overwrites[member] == ACCESS
     assert await env.config.all_channels() == {}
-    assert "isn't listed" in await call(env, "gatherconfig_remove", channel=channel)
+    assert "wasn't listed" in await remove(env, channel)
 
 
 async def test_add_refusals(env, board):
     channel = existing_channel(env)
     channel.perms[env.author] = VIEW
-    assert "You need" in await call(env, "gatherconfig_add", channel=channel)
+    assert "you need" in await add(env, channel)
     channel.perms = {env.author: ALL, env.guild.me: VIEW}
-    assert "I need" in await call(env, "gatherconfig_add", channel=channel)
+    assert "I need" in await add(env, channel)
     await call(env, "gatherconfig_board", channel=None)
-    assert "Set a list channel" in await call(env, "gatherconfig_add", channel=channel)
+    assert "Set a list channel" in await add(env, channel)
     assert not board.sent
+
+
+async def test_add_several_channels(env, board):
+    first, second, blocked = (existing_channel(env) for _ in range(3))
+    blocked.perms[env.guild.me] = VIEW
+    reply = await add(env, first, blocked, second, first)
+    assert reply.splitlines() == [
+        f"{first.mention}: listed",
+        f"{blocked.mention}: I need View Channel, Send Messages, Read Message History and "
+        "Manage Permissions there",
+        f"{second.mention}: listed",
+    ]
+    assert len(board.sent) == 2
+    assert await env.config.channel(blocked).listing() is None
+
+    board.send = AsyncMock(side_effect=NOT_FOUND)
+    third = existing_channel(env)
+    assert "couldn't post" in await add(env, third)
+    assert await env.config.channel(third).added() is False
+
+
+async def test_remove_several_channels(env, board):
+    first, unlisted, kept = (existing_channel(env) for _ in range(3))
+    made = await gather(env)
+    await add(env, first, kept)
+    reply = await remove(env, first, unlisted, made, first)
+    assert reply.splitlines() == [
+        f"{first.mention}: taken off the list",
+        f"{unlisted.mention}: wasn't listed",
+        f"{made.mention}: taken off the list",
+    ]
+    assert len(board.deleted_messages) == 2
+    assert await env.config.channel(kept).listing() is not None
+    assert await message_ids(env, first) == [] and len(await message_ids(env, made)) == 1
+
+
+@pytest.mark.parametrize("command", [Gather.gatherconfig_add, Gather.gatherconfig_remove])
+async def test_add_and_remove_need_a_channel(command):
+    assert command.require_var_positional
+    assert command.clean_params["channels"].converter is discord.TextChannel
 
 
 async def test_removed_gather_channel_can_still_be_closed(env, board):
     channel = await gather(env)
-    await call(env, "gatherconfig_remove", channel=channel)
+    await remove(env, channel)
     assert len(await message_ids(env, channel)) == 1
     assert await env.config.channel(channel).creator() == 5
     channel.perms = {env.guild.me: ALL, env.author: ALL}
-    await call(env, "gatherconfig_add", channel=channel)
+    await add(env, channel)
     assert await env.config.channel(channel).added() is False
 
 
@@ -583,7 +633,7 @@ async def test_list(env, board):
     await make_secret(env, Member(7, env.guild))
     gone = await gather(env)
     added = existing_channel(env)
-    await call(env, "gatherconfig_add", channel=added)
+    await add(env, added)
     del env.guild.channels[gone.id]
     for channel in (opened, secret):
         channel.perms[env.author] = ALL

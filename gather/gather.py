@@ -1,5 +1,6 @@
 import discord
 from redbot.core import Config, app_commands, commands
+from redbot.core.utils.chat_formatting import pagify
 from redbot.core.utils.views import SimpleMenu
 
 ACCESS = discord.PermissionOverwrite(
@@ -524,22 +525,28 @@ class Gather(commands.Cog):
         await self.config.guild(ctx.guild).board.set(channel.id)
         await ctx.send(f"New channels will be listed in {channel.mention}.")
 
-    @gatherconfig.command(name="add")
-    async def gatherconfig_add(self, ctx, *, channel: discord.TextChannel):
-        """List an existing channel, so anyone who sees the list can join it."""
+    @gatherconfig.command(name="add", require_var_positional=True)
+    async def gatherconfig_add(self, ctx, *channels: discord.TextChannel):
+        """List existing channels, so anyone who sees the list can join them."""
         board = ctx.guild.get_channel(await self.config.guild(ctx.guild).board())
         if board is None:
             await ctx.send(f"Set a list channel first: `{ctx.clean_prefix}gatherconfig board`.")
             return
+        lines = []
+        for channel in dict.fromkeys(channels):
+            problem = await self.add_channel(ctx, channel, board)
+            lines.append(f"{channel.mention}: {problem or 'listed'}")
+        for page in pagify("\n".join(lines)):
+            await ctx.send(page)
+
+    async def add_channel(self, ctx, channel, board):
         if await self.config.channel(channel).listing() is not None:
-            await ctx.send(
-                "That channel is already listed. To post it again, use "
-                f"`{ctx.clean_prefix}gatherconfig remove` first."
+            return (
+                "already listed. To post it again, use "
+                f"`{ctx.clean_prefix}gatherconfig remove` first"
             )
-            return
         if not channel.permissions_for(ctx.author).manage_channels:
-            await ctx.send("You need Manage Channels in that channel to list it.")
-            return
+            return "you need Manage Channels there"
         perms = channel.permissions_for(ctx.guild.me)
         if not (
             perms.view_channel
@@ -547,28 +554,33 @@ class Gather(commands.Cog):
             and perms.read_message_history
             and perms.manage_roles
         ):
-            await ctx.send(
+            return (
                 "I need View Channel, Send Messages, Read Message History and Manage Permissions "
-                f"in {channel.mention} first."
+                "there"
             )
-            return
         added = not await self.is_gather(channel)
-        await self.list_channel(channel, board, f"**#{channel.name}**")
+        try:
+            await self.list_channel(channel, board, f"**#{channel.name}**")
+        except discord.HTTPException:
+            return f"I couldn't post in {board.mention}"
         await self.config.channel(channel).added.set(added)
-        await ctx.send(f"Listed {channel.mention} in {board.mention}.")
 
-    @gatherconfig.command(name="remove")
-    async def gatherconfig_remove(self, ctx, *, channel: discord.TextChannel):
-        """Take a channel off the list. The channel and its members stay as they are."""
-        data = await self.config.channel(channel).all()
-        if data["listing"] is None:
-            await ctx.send("That channel isn't listed.")
-            return
-        if data["added"]:
-            await self.forget_channel(ctx.guild, channel.id)
-        else:
-            await self.unlist_channel(ctx.guild, channel.id)
-        await ctx.send(f"Took {channel.mention} off the list.")
+    @gatherconfig.command(name="remove", require_var_positional=True)
+    async def gatherconfig_remove(self, ctx, *channels: discord.TextChannel):
+        """Take channels off the list. The channels and their members stay as they are."""
+        lines = []
+        for channel in dict.fromkeys(channels):
+            data = await self.config.channel(channel).all()
+            if data["listing"] is None:
+                lines.append(f"{channel.mention}: wasn't listed")
+                continue
+            if data["added"]:
+                await self.forget_channel(ctx.guild, channel.id)
+            else:
+                await self.unlist_channel(ctx.guild, channel.id)
+            lines.append(f"{channel.mention}: taken off the list")
+        for page in pagify("\n".join(lines)):
+            await ctx.send(page)
 
     @gatherconfig.command(name="list")
     async def gatherconfig_list(self, ctx):
