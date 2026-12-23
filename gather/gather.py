@@ -288,7 +288,7 @@ class Gather(commands.Cog):
         if board is not None:
             try:
                 await self.list_channel(
-                    channel, board, f"**{channel.name}**, started by {ctx.author.mention}"
+                    channel, board, f"**#{channel.name}**, started by {ctx.author.mention}"
                 )
             except discord.HTTPException:
                 text += f" (I couldn't list it in {board.mention}.)"
@@ -512,7 +512,7 @@ class Gather(commands.Cog):
             )
             return
         added = not await self.is_gather(channel)
-        await self.list_channel(channel, board, f"**{channel.name}**")
+        await self.list_channel(channel, board, f"**#{channel.name}**")
         await self.config.channel(channel).added.set(added)
         await ctx.send(f"Listed {channel.mention} in {board.mention}.")
 

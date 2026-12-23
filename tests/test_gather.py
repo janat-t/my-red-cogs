@@ -263,6 +263,7 @@ async def test_gather_is_listed(env, board):
     assert len(board.sent) == 1 and len(await message_ids(env, channel)) == 2
     member = Member(6, env.guild)
     (listing,) = board.sent
+    assert board.sent[listing].text == "**#beach**, started by <@5>"
     assert (await press(env, member, listing))[0].startswith("You're in")
 
 
@@ -437,6 +438,7 @@ async def test_add_and_remove_existing_channel(env, board):
     channel = existing_channel(env)
     await call(env, "gatherconfig_add", channel=channel)
     (listing,) = board.sent
+    assert board.sent[listing].text == "**#book-club**"
     assert await env.config.channel(channel).added() is True
     assert "already listed" in await call(env, "gatherconfig_add", channel=channel)
     member = Member(6, env.guild)
