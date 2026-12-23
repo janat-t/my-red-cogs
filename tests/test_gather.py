@@ -56,7 +56,13 @@ class Channel:
         async def delete():
             self.deleted_messages.append(id)
 
-        return NS(delete=delete)
+        async def edit(content, allowed_mentions):
+            assert allowed_mentions.users is False
+            if id not in self.sent:
+                raise NOT_FOUND
+            self.sent[id].text = content
+
+        return NS(delete=delete, edit=edit)
 
 
 class Member:
@@ -622,6 +628,35 @@ async def test_cleanup(env, board):
     assert await env.config.guild(env.guild).archive() is None
     assert await env.config.guild(env.guild).board() == board.id
     assert (await call(env, "gatherconfig_cleanup")).endswith(": 0.")
+
+
+async def test_refresh_updates_renamed_channels(env, board):
+    env.ctx.typing = MagicMock(return_value=AsyncMock())
+    made, added, lost = await gather(env), existing_channel(env), existing_channel(env)
+    _, secret = await make_secret(env, Member(6, env.guild))
+    await add(env, added, lost)
+    made_id, added_id, lost_id = board.sent
+    del board.sent[lost_id]
+    made.name, added.name = "bbq", "readers"
+
+    reply = await call(env, "gatherconfig_refresh")
+    assert board.sent[made_id].text == "**#bbq**, started by <@5>"
+    assert board.sent[added_id].text == "**#readers**"
+    assert board.sent[made_id].components
+    assert reply.startswith("Messages up to date: 2.") and lost.mention in reply
+    assert secret.mention not in reply
+
+    del env.guild.channels[board.id]
+    reply = await call(env, "gatherconfig_refresh")
+    assert reply.startswith("Messages up to date: 0.") and made.mention in reply
+
+
+async def test_relisted_gather_channel_keeps_creator(env, board):
+    channel = await gather(env)
+    channel.perms = {env.guild.me: ALL, env.author: ALL}
+    await remove(env, channel)
+    await add(env, channel)
+    assert list(board.sent.values())[-1].text == "**#beach**, started by <@5>"
 
 
 async def test_list(env, board):

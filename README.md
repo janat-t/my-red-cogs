@@ -40,6 +40,8 @@ Update with `!cog update`.
 
 `!gatherconfig add <channels...>` lists one or more existing channels, which lets anyone who can see the list join them. `!gatherdone` refuses channels added this way. `!gatherconfig remove <channels...>` takes channels off the list and leaves their members alone.
 
+`!gatherconfig refresh` updates the messages in the list after channels are renamed.
+
 `!gatherconfig list` DMs you a menu of the active gather channels you can see, one per page: whether it is open, secret or an existing channel, who created it, how many people joined, when it was made and where it is listed. Archived channels are not included.
 
 `!gatherconfig cleanup` removes data left behind by channels deleted while the bot was offline (admins, or anyone with Manage Channels).

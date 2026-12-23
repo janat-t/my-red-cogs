@@ -218,8 +218,14 @@ class Gather(commands.Cog):
             channels[str(message.id)] = channel.id
         return message
 
-    async def list_channel(self, channel, board, text):
-        message = await self.post_join(channel, board, text)
+    def listing_text(self, channel, creator_id):
+        text = f"**#{channel.name}**"
+        if creator_id is not None:
+            text += f", started by <@{creator_id}>"
+        return text
+
+    async def list_channel(self, channel, board, creator_id):
+        message = await self.post_join(channel, board, self.listing_text(channel, creator_id))
         await self.config.channel(channel).listing.set([board.id, message.id])
 
     async def unlist_channel(self, guild, channel_id):
@@ -329,9 +335,7 @@ class Gather(commands.Cog):
         )
         if board is not None:
             try:
-                await self.list_channel(
-                    channel, board, f"**#{channel.name}**, started by {ctx.author.mention}"
-                )
+                await self.list_channel(channel, board, ctx.author.id)
             except discord.HTTPException:
                 text += f" (I couldn't list it in {board.mention}.)"
         await self.post_join(channel, ctx, text)
@@ -560,7 +564,8 @@ class Gather(commands.Cog):
             )
         added = not await self.is_gather(channel)
         try:
-            await self.list_channel(channel, board, f"**#{channel.name}**")
+            creator_id = await self.config.channel(channel).creator()
+            await self.list_channel(channel, board, creator_id)
         except discord.HTTPException:
             return f"I couldn't post in {board.mention}"
         await self.config.channel(channel).added.set(added)
@@ -579,6 +584,42 @@ class Gather(commands.Cog):
             else:
                 await self.unlist_channel(ctx.guild, channel.id)
             lines.append(f"{channel.mention}: taken off the list")
+        for page in pagify("\n".join(lines)):
+            await ctx.send(page)
+
+    @gatherconfig.command(name="refresh")
+    async def gatherconfig_refresh(self, ctx):
+        """Update the messages in the list to the current channel names."""
+        channel_ids = set((await self.config.guild(ctx.guild).channels()).values())
+        updated = 0
+        failed = []
+        async with ctx.typing():
+            for channel_id in sorted(channel_ids):
+                channel = ctx.guild.get_channel(channel_id)
+                data = await self.config.channel_from_id(channel_id).all()
+                if channel is None or data["listing"] is None:
+                    continue
+                board_id, message_id = data["listing"]
+                board = ctx.guild.get_channel(board_id)
+                if board is None:
+                    failed.append(channel)
+                    continue
+                try:
+                    await board.get_partial_message(message_id).edit(
+                        content=self.listing_text(channel, data["creator"]),
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except discord.HTTPException:
+                    failed.append(channel)
+                else:
+                    updated += 1
+        lines = [f"Messages up to date: {updated}."]
+        if failed:
+            lines.append(
+                "I couldn't update these. Their message may have been deleted, so use "
+                f"`{ctx.clean_prefix}gatherconfig remove` and then `add` to post them again:"
+            )
+            lines += [channel.mention for channel in failed]
         for page in pagify("\n".join(lines)):
             await ctx.send(page)
 
