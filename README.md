@@ -11,11 +11,22 @@ Cogs for [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot). The e
 !load gather
 ```
 
+The bot owner turns on the slash commands with:
+
+```
+!slash enablecog gather
+!slash sync
+```
+
 Update with `!cog update`.
 
 ## gather
 
-`!gather beach-party` creates a private channel and posts a message. Whoever reacts to that message, with any emoji, is added to the channel. Anyone can use it.
+`!gather beach-party` creates a private channel and posts a message with a Join button. Whoever presses it is added to the channel, and pressing it again offers to leave. Anyone can use it.
+
+`/gathersecret surprise-party` privately asks you to pick people, then creates a channel with only them in it. Nothing is posted anywhere else. The server owner and administrators can still see the channel.
+
+`/gatheradd`, run inside a gather channel, adds more people. It works for the person who created the channel and anyone with Manage Channels.
 
 `!gatherconfig category <category>` sets where new channels are created (admins, or anyone with Manage Channels). Without a category, it goes back to using the category where `!gather` is run.
 
@@ -23,8 +34,12 @@ Update with `!cog update`.
 
 `!gatherconfig archive <category>` sets where archived channels go. Archiving is off until this is set.
 
+`!gatherleave`, run inside a gather channel, removes your own access. You can join again later.
+
+`!gatherconfig board <channel>` also lists every new `!gather` channel in that channel, with its own Join button. A listing disappears when its channel is deleted or archived. Without a channel, new ones are no longer listed.
+
+`!gatherconfig add <channel>` lists an existing channel, which lets anyone who can see the list join it. `!gatherdone` refuses channels added this way. `!gatherconfig remove <channel>` takes a channel off the list and leaves its members alone.
+
 `!gatherconfig cleanup` removes data left behind by channels deleted while the bot was offline (admins, or anyone with Manage Channels).
 
-Removing a reaction does not remove access.
-
-The bot needs these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Add Reactions, Read Message History. Archiving also needs Create Public Threads, Create Private Threads and Send Messages in Threads, because Discord only lets a bot deny permissions it has. It also needs the Message Content intent.
+The bot needs these permissions: Manage Channels, Manage Roles, View Channels, Send Messages, Read Message History. Archiving also needs Create Public Threads, Create Private Threads and Send Messages in Threads, because Discord only lets a bot deny permissions it has. It also needs the Message Content intent.

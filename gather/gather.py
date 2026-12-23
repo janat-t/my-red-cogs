@@ -1,5 +1,5 @@
 import discord
-from redbot.core import Config, commands
+from redbot.core import Config, app_commands, commands
 
 ACCESS = discord.PermissionOverwrite(
     view_channel=True, send_messages=True, read_message_history=True
@@ -12,6 +12,57 @@ READ_ONLY = dict(
     create_public_threads=False,
     create_private_threads=False,
 )
+
+CREATE_FAILED = (
+    "I couldn't create that channel. The category may be full (50 channels), I may be missing "
+    "permissions, or Discord may not accept the name."
+)
+
+
+class JoinView(discord.ui.View):
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="Join", style=discord.ButtonStyle.success, custom_id="gather:join")
+    async def join_button(self, interaction, button):
+        await interaction.response.defer()
+        text, view = await self.cog.press_join(interaction)
+        await interaction.followup.send(text, view=view, ephemeral=True)
+
+
+class LeaveView(discord.ui.View):
+    def __init__(self, cog, channel):
+        super().__init__(timeout=60)
+        self.cog = cog
+        self.channel = channel
+
+    @discord.ui.button(label="Leave", style=discord.ButtonStyle.danger)
+    async def leave_button(self, interaction, button):
+        self.stop()
+        await interaction.response.defer()
+        try:
+            text = await self.cog.leave(self.channel, interaction.user)
+        except discord.HTTPException:
+            text = "I couldn't remove you from that channel. Please ask an admin."
+        await interaction.edit_original_response(content=text, view=None)
+
+
+class PickView(discord.ui.View):
+    def __init__(self, on_pick):
+        super().__init__(timeout=180)
+        self.on_pick = on_pick
+
+    @discord.ui.select(
+        cls=discord.ui.UserSelect, placeholder="Choose people", min_values=1, max_values=25
+    )
+    async def pick(self, interaction, select):
+        self.stop()
+        await interaction.response.defer()
+        # Someone who is not in the server arrives as a User and cannot be given access
+        members = [m for m in select.values if isinstance(m, discord.Member)]
+        text = await self.on_pick(interaction, members)
+        await interaction.edit_original_response(content=text, view=None)
 
 
 class DoneView(discord.ui.View):
@@ -34,7 +85,12 @@ class DoneView(discord.ui.View):
     async def delete_button(self, interaction, button):
         self.stop()
         await interaction.response.defer()
-        await interaction.channel.delete(reason=f"gatherdone by {self.author}")
+        try:
+            await interaction.channel.delete(reason=f"gatherdone by {self.author}")
+        except discord.HTTPException:
+            await interaction.followup.send(
+                "I couldn't delete this channel. I may be missing permissions."
+            )
 
     @discord.ui.button(label="Archive", style=discord.ButtonStyle.primary)
     async def archive_button(self, interaction, button):
@@ -58,24 +114,116 @@ class DoneView(discord.ui.View):
 
 
 class Gather(commands.Cog):
-    """Create private channels that people join by reacting."""
+    """Create private channels that people join with a button."""
 
     def __init__(self, bot):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=5184268020261223, force_registration=True)
-        self.config.register_guild(channels={}, category=None, archive=None)
-        self.config.register_channel(creator=None)
+        self.config.register_guild(channels={}, category=None, archive=None, board=None)
+        self.config.register_channel(creator=None, listing=None, added=False)
+
+    async def cog_load(self):
+        self.join_view = JoinView(self)
+        self.bot.add_view(self.join_view)
+
+    async def cog_unload(self):
+        self.join_view.stop()
 
     async def red_delete_data_for_user(self, *, requester, user_id):
         for channel_id, data in (await self.config.all_channels()).items():
             if data["creator"] == user_id:
-                await self.config.channel_from_id(channel_id).clear()
+                await self.config.channel_from_id(channel_id).creator.clear()
 
-    async def forget_channel(self, channel):
+    async def interaction_check(self, interaction):
+        if not await self.bot.cog_disabled_in_guild(self, interaction.guild):
+            return True
+        await interaction.response.send_message(
+            "This command is turned off in this server.", ephemeral=True
+        )
+        return False
+
+    async def can_manage(self, channel, member):
+        creator = await self.config.channel(channel).creator()
+        return member.id == creator or channel.permissions_for(member).manage_channels
+
+    async def is_gather(self, channel):
+        return channel.id in (await self.config.guild(channel.guild).channels()).values()
+
+    async def post_join(self, channel, destination, text):
+        view = JoinView(self)
+        message = await destination.send(
+            text, view=view, allowed_mentions=discord.AllowedMentions.none()
+        )
+        # Leave clicks to the view from cog_load, or this message would keep the old cog on reload
+        view.stop()
         async with self.config.guild(channel.guild).channels() as channels:
-            for message_id in [m for m, c in channels.items() if c == channel.id]:
+            channels[str(message.id)] = channel.id
+        return message
+
+    async def list_channel(self, channel, board, text):
+        message = await self.post_join(channel, board, text)
+        await self.config.channel(channel).listing.set([board.id, message.id])
+
+    async def unlist_channel(self, guild, channel_id):
+        listing = await self.config.channel_from_id(channel_id).listing()
+        if listing is None:
+            return
+        board_id, message_id = listing
+        async with self.config.guild(guild).channels() as channels:
+            channels.pop(str(message_id), None)
+        await self.config.channel_from_id(channel_id).listing.clear()
+        board = guild.get_channel(board_id)
+        if board is not None:
+            try:
+                await board.get_partial_message(message_id).delete()
+            except discord.HTTPException:
+                pass
+
+    async def forget_channel(self, guild, channel_id):
+        await self.unlist_channel(guild, channel_id)
+        async with self.config.guild(guild).channels() as channels:
+            for message_id in [m for m, c in channels.items() if c == channel_id]:
                 del channels[message_id]
-        await self.config.channel(channel).clear()
+        await self.config.channel_from_id(channel_id).clear()
+
+    async def give_access(self, channel, member):
+        await channel.set_permissions(member, overwrite=ACCESS, reason="Joined through gather")
+
+    async def welcome(self, channel, members):
+        await channel.send(f"Welcome {' '.join(m.mention for m in members)}!")
+
+    async def join(self, channel, member):
+        await self.give_access(channel, member)
+        await self.welcome(channel, [member])
+
+    async def leave(self, channel, member):
+        if channel.overwrites_for(member) != ACCESS:
+            return "You have custom permissions in that channel, so please ask an admin."
+        await channel.set_permissions(member, overwrite=None, reason="Left through gather")
+        if member.id == channel.guild.owner_id or any(
+            channel.permissions_for(role).view_channel for role in member.roles
+        ):
+            return f"{member.mention} left, but can still see this channel through a role."
+        return f"{member.mention} left **{channel.name}**."
+
+    async def press_join(self, interaction):
+        guild, member = interaction.guild, interaction.user
+        if await self.bot.cog_disabled_in_guild(self, guild):
+            return "Joining is turned off in this server.", discord.utils.MISSING
+        channels = await self.config.guild(guild).channels()
+        channel = guild.get_channel(channels.get(str(interaction.message.id)))
+        if channel is None:
+            return "That channel is no longer open.", discord.utils.MISSING
+        overwrite = channel.overwrites_for(member)
+        if overwrite.view_channel:
+            return f"You're already in {channel.mention}.", LeaveView(self, channel)
+        if not overwrite.is_empty():
+            return "You can't join that channel. Please ask an admin.", discord.utils.MISSING
+        try:
+            await self.join(channel, member)
+        except discord.HTTPException:
+            return "I couldn't add you to that channel. Please ask an admin.", discord.utils.MISSING
+        return f"You're in: {channel.mention}", discord.utils.MISSING
 
     async def archive_channel(self, channel, category, author):
         overwrites = channel.overwrites
@@ -85,36 +233,121 @@ class Gather(commands.Cog):
         await channel.edit(
             category=category, overwrites=overwrites, reason=f"gatherdone by {author}"
         )
-        await self.forget_channel(channel)
+        await self.forget_channel(channel.guild, channel.id)
+
+    async def create_channel(self, source, author, name, members=()):
+        guild = source.guild
+        category_id = await self.config.guild(guild).category()
+        category = guild.get_channel(category_id) or source.channel.category
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            guild.me: ACCESS,
+        }
+        for member in (author, *members):
+            overwrites[member] = ACCESS
+        return await guild.create_text_channel(
+            name, category=category, overwrites=overwrites, reason=f"gather by {author}"
+        )
 
     @commands.command()
     @commands.guild_only()
     @commands.bot_has_permissions(
-        manage_channels=True, manage_roles=True, add_reactions=True, read_message_history=True
+        manage_channels=True, manage_roles=True, read_message_history=True
     )
     async def gather(self, ctx, *, name: commands.Range[str, 1, 100]):
-        """Create a private channel. Whoever reacts to the bot's message joins it."""
-        category_id = await self.config.guild(ctx.guild).category()
-        category = ctx.guild.get_channel(category_id) or ctx.channel.category
-        channel = await ctx.guild.create_text_channel(
-            name,
-            category=category,
-            overwrites={
-                ctx.guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                ctx.guild.me: ACCESS,
-                ctx.author: ACCESS,
-            },
-            reason=f"gather by {ctx.author}",
-        )
-        message = await ctx.send(
+        """Create a private channel that people join with a button.
+
+        It is also shown in the list channel, if there is one.
+        """
+        try:
+            channel = await self.create_channel(ctx, ctx.author, name)
+        except discord.HTTPException:
+            await ctx.send(CREATE_FAILED)
+            return
+        board = ctx.guild.get_channel(await self.config.guild(ctx.guild).board())
+        text = (
             f"{ctx.author.mention} is gathering people for **{channel.name}**. "
-            "React to this message to join!",
-            allowed_mentions=discord.AllowedMentions.none(),
+            "Press Join to get in!"
         )
-        async with self.config.guild(ctx.guild).channels() as channels:
-            channels[str(message.id)] = channel.id
+        if board is not None:
+            try:
+                await self.list_channel(
+                    channel, board, f"**{channel.name}**, started by {ctx.author.mention}"
+                )
+            except discord.HTTPException:
+                text += f" (I couldn't list it in {board.mention}.)"
+        await self.post_join(channel, ctx, text)
         await self.config.channel(channel).creator.set(ctx.author.id)
-        await message.add_reaction("✅")
+
+    @app_commands.command()
+    @app_commands.guild_only()
+    @app_commands.describe(name="Name of the new channel")
+    async def gathersecret(self, interaction, name: app_commands.Range[str, 1, 100]):
+        """Create a private channel with only the people you pick. Nobody else is told."""
+
+        async def create(interaction, members):
+            author = interaction.user
+            members = [m for m in members if not m.bot and m.id != author.id]
+            if not members:
+                return "Pick at least one other person. Run the command again to retry."
+            try:
+                channel = await self.create_channel(interaction, author, name, members)
+            except discord.HTTPException:
+                return CREATE_FAILED
+            # There is no join message, so the channel's own ID marks it as a gather channel
+            async with self.config.guild(channel.guild).channels() as channels:
+                channels[str(channel.id)] = channel.id
+            await self.config.channel(channel).creator.set(author.id)
+            await self.welcome(channel, [author, *members])
+            return f"Created {channel.mention}."
+
+        await interaction.response.send_message(
+            f"Who should be in **{name}**? Pick everyone, then close the menu.",
+            view=PickView(create),
+            ephemeral=True,
+        )
+
+    @app_commands.command()
+    @app_commands.guild_only()
+    async def gatheradd(self, interaction):
+        """Add people to this gather channel."""
+        channel = interaction.channel
+        if not await self.is_gather(channel):
+            text = "Run this inside an active gather channel."
+        elif not await self.can_manage(channel, interaction.user):
+            text = "Only the person who created this channel or an admin can do that."
+        else:
+            text = None
+        if text is not None:
+            await interaction.response.send_message(text, ephemeral=True)
+            return
+
+        async def add(interaction, members):
+            added = []
+            failed = False
+            for member in members:
+                if member.bot or not channel.overwrites_for(member).is_empty():
+                    continue
+                try:
+                    await self.give_access(channel, member)
+                except discord.HTTPException:
+                    failed = True
+                else:
+                    added.append(member)
+            if added:
+                await self.welcome(channel, added)
+            text = f"Added {len(added)}."
+            if len(added) < len(members):
+                text += " I skipped bots and people already in or blocked from this channel."
+            if failed:
+                text += " Some people couldn't be added. I may be missing permissions."
+            return text
+
+        await interaction.response.send_message(
+            "Who should be added? Pick everyone, then close the menu.",
+            view=PickView(add),
+            ephemeral=True,
+        )
 
     @commands.command()
     @commands.guild_only()
@@ -128,11 +361,13 @@ class Gather(commands.Cog):
         if ctx.channel.id not in settings["channels"].values():
             await ctx.send("Run this inside an active channel made by `gather`.")
             return
-        creator = await self.config.channel(ctx.channel).creator()
-        if (
-            ctx.author.id != creator
-            and not ctx.channel.permissions_for(ctx.author).manage_channels
-        ):
+        if await self.config.channel(ctx.channel).added():
+            await ctx.send(
+                "This channel wasn't made by `gather`, so I won't close it. An admin can take it "
+                f"off the list with `{ctx.clean_prefix}gatherconfig remove`."
+            )
+            return
+        if not await self.can_manage(ctx.channel, ctx.author):
             await ctx.send("Only the person who created this channel or an admin can do that.")
             return
         archive = ctx.guild.get_channel(settings["archive"])
@@ -142,6 +377,21 @@ class Gather(commands.Cog):
         else:
             text += f"To enable **Archive**, an admin can run `{ctx.clean_prefix}gatherconfig archive`."
         await ctx.send(text, view=DoneView(self, ctx.author, archive), delete_after=60)
+
+    @commands.command()
+    @commands.guild_only()
+    @commands.bot_has_permissions(manage_roles=True)
+    async def gatherleave(self, ctx):
+        """Leave this gather channel."""
+        if not await self.is_gather(ctx.channel):
+            await ctx.send("Run this inside an active gather channel.")
+        elif not ctx.channel.overwrites_for(ctx.author).view_channel:
+            await ctx.send("You didn't join this channel through me, so I can't remove you.")
+        else:
+            await ctx.send(
+                await self.leave(ctx.channel, ctx.author),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     @commands.group()
     @commands.guild_only()
@@ -175,17 +425,78 @@ class Gather(commands.Cog):
             await self.config.guild(ctx.guild).archive.set(category.id)
             await ctx.send(f"Archived channels will go in **{category.name}**.")
 
+    @gatherconfig.command(name="board")
+    async def gatherconfig_board(self, ctx, *, channel: discord.TextChannel = None):
+        """Set the channel where new gather channels are listed.
+
+        Leave it empty to stop listing new channels.
+        """
+        if channel is None:
+            await self.config.guild(ctx.guild).board.clear()
+            await ctx.send("New channels won't be listed any more.")
+            return
+        perms = channel.permissions_for(ctx.guild.me)
+        if not (perms.view_channel and perms.send_messages):
+            await ctx.send(f"I need View Channel and Send Messages in {channel.mention} first.")
+            return
+        await self.config.guild(ctx.guild).board.set(channel.id)
+        await ctx.send(f"New channels will be listed in {channel.mention}.")
+
+    @gatherconfig.command(name="add")
+    async def gatherconfig_add(self, ctx, *, channel: discord.TextChannel):
+        """List an existing channel, so anyone who sees the list can join it."""
+        board = ctx.guild.get_channel(await self.config.guild(ctx.guild).board())
+        if board is None:
+            await ctx.send(f"Set a list channel first: `{ctx.clean_prefix}gatherconfig board`.")
+            return
+        if await self.config.channel(channel).listing() is not None:
+            await ctx.send(
+                "That channel is already listed. To post it again, use "
+                f"`{ctx.clean_prefix}gatherconfig remove` first."
+            )
+            return
+        if not channel.permissions_for(ctx.author).manage_channels:
+            await ctx.send("You need Manage Channels in that channel to list it.")
+            return
+        perms = channel.permissions_for(ctx.guild.me)
+        if not (
+            perms.view_channel
+            and perms.send_messages
+            and perms.read_message_history
+            and perms.manage_roles
+        ):
+            await ctx.send(
+                "I need View Channel, Send Messages, Read Message History and Manage Permissions "
+                f"in {channel.mention} first."
+            )
+            return
+        added = not await self.is_gather(channel)
+        await self.list_channel(channel, board, f"**{channel.name}**")
+        await self.config.channel(channel).added.set(added)
+        await ctx.send(f"Listed {channel.mention} in {board.mention}.")
+
+    @gatherconfig.command(name="remove")
+    async def gatherconfig_remove(self, ctx, *, channel: discord.TextChannel):
+        """Take a channel off the list. The channel and its members stay as they are."""
+        data = await self.config.channel(channel).all()
+        if data["listing"] is None:
+            await ctx.send("That channel isn't listed.")
+            return
+        if data["added"]:
+            await self.forget_channel(ctx.guild, channel.id)
+        else:
+            await self.unlist_channel(ctx.guild, channel.id)
+        await ctx.send(f"Took {channel.mention} off the list.")
+
     @gatherconfig.command(name="cleanup")
     async def gatherconfig_cleanup(self, ctx):
         """Remove data left by channels deleted while the bot was offline."""
         settings = self.config.guild(ctx.guild)
-        async with settings.channels() as channels:
-            gone = {m: c for m, c in channels.items() if ctx.guild.get_channel(c) is None}
-            for message_id in gone:
-                del channels[message_id]
-        for channel_id in gone.values():
-            await self.config.channel_from_id(channel_id).clear()
-        for setting in (settings.category, settings.archive):
+        channel_ids = set((await settings.channels()).values())
+        gone = [c for c in channel_ids if ctx.guild.get_channel(c) is None]
+        for channel_id in gone:
+            await self.forget_channel(ctx.guild, channel_id)
+        for setting in (settings.category, settings.archive, settings.board):
             if ctx.guild.get_channel(await setting()) is None:
                 await setting.clear()
         await ctx.send(f"Cleaned up. Deleted channels removed from my data: {len(gone)}.")
@@ -202,9 +513,12 @@ class Gather(commands.Cog):
         channel = guild.get_channel(channels.get(str(payload.message_id)))
         if channel is None or not channel.overwrites_for(member).is_empty():
             return
-        await channel.set_permissions(member, overwrite=ACCESS, reason="Reacted to gather message")
-        await channel.send(f"Welcome {member.mention}!")
+        source = guild.get_channel_or_thread(payload.channel_id)
+        message = await source.fetch_message(payload.message_id)
+        # Only announcements from before the Join button are joined by reacting
+        if not message.components:
+            await self.join(channel, member)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel):
-        await self.forget_channel(channel)
+        await self.forget_channel(channel.guild, channel.id)
