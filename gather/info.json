@@ -2,9 +2,9 @@
     "author": ["janat-t"],
     "name": "Gather",
     "short": "Private channels that people join by reacting.",
-    "description": "Anyone can create a private channel with one command. The bot posts a message, and whoever reacts to it is added to the channel.",
+    "description": "Anyone can create a private channel with one command. The bot posts a message, and whoever reacts to it is added to the channel. Finished channels can be deleted or archived.",
     "install_msg": "Load it with `[p]load gather`, then try `[p]gather beach-party`.",
-    "end_user_data_statement": "This cog does not store any user data. It only stores message, channel and category IDs.",
+    "end_user_data_statement": "This cog stores the user ID of the person who created each active gather channel, so they can close it. It is removed when the channel is deleted or archived, or on a data deletion request. If the channel is deleted while the bot is offline, `[p]gatherconfig cleanup` removes it.",
     "min_bot_version": "3.5.0",
     "tags": ["channels", "events", "reactions"],
     "type": "COG"

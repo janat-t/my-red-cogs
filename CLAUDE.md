@@ -39,12 +39,14 @@ Permissions, reactions and channel visibility can only be fully checked on a liv
 
 - Joining is handled by `on_raw_reaction_add`. It must stay the raw event, because the non-raw one only fires for messages in the bot's cache.
 - Membership is not stored. A member is in the channel if they have a permission overwrite on it, and that check is also what prevents repeat welcomes.
-- `on_guild_channel_delete` removes the mapping when a channel is deleted.
+- `!gatherdone` deletes or archives a channel. The creator's user ID is stored per channel for its permission check; channels from before this was added have none, so only people with Manage Channels can close them.
+- Deleting and archiving both end in `forget_channel`, which removes the mapping and the creator. An archived channel is therefore no longer a gather channel: nobody can join it, and `!gatherdone` refuses it.
+- Channels deleted while the bot is offline never reach `on_guild_channel_delete`; `!gatherconfig cleanup` removes what they leave behind. Settings and admin commands live under `!gatherconfig`, not as `!gather` subcommands, because a subcommand name would become unusable as the first word of a channel name.
 - A configured category that no longer exists falls back to the category where the command was run.
 
 Deliberate choices, not bugs:
-- Anyone can run `!gather`; only `!gatherset` is restricted.
+- Anyone can run `!gather`; `!gatherconfig` and `!gatherdone` are restricted.
 - Duplicate channel names are allowed.
 - Removing a reaction does not remove access.
 - The announcement uses `AllowedMentions.none()` so a user-supplied name cannot ping anyone.
-- `gatherset category` must not annotate its argument as `Optional[...]`: a mistyped category would then convert to `None` and silently reset the setting.
+- `gatherconfig category` and `gatherconfig archive` must not annotate their argument as `Optional[...]`: a mistyped category would then convert to `None` and silently reset the setting.
