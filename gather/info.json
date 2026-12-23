@@ -1,0 +1,11 @@
+{
+    "author": ["janat-t"],
+    "name": "Gather",
+    "short": "Private channels that people join by reacting.",
+    "description": "Anyone can create a private channel with one command. The bot posts a message, and whoever reacts to it is added to the channel.",
+    "install_msg": "Load it with `[p]load gather`, then try `[p]gather beach-party`.",
+    "end_user_data_statement": "This cog does not store any user data. It only stores message, channel and category IDs.",
+    "min_bot_version": "3.5.0",
+    "tags": ["channels", "events", "reactions"],
+    "type": "COG"
+}

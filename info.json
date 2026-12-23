@@ -1,0 +1,7 @@
+{
+    "author": ["janat-t"],
+    "name": "my-red-cogs",
+    "short": "Small cogs for a friend-group server.",
+    "description": "Small Red-DiscordBot cogs for a friend-group server.",
+    "install_msg": "Thanks for installing! Use `[p]cog list` with this repo's name to see the available cogs."
+}
