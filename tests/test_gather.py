@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from discord.ext import commands as commands_ext
 from discord.ext.commands import run_converters
 from redbot.core import commands
 from redbot.pytest.core import *  # noqa: F401,F403
@@ -18,6 +19,8 @@ NOT_FOUND = discord.HTTPException(NS(status=400, reason="x"), "no")
 
 
 class Channel:
+    type = discord.ChannelType.text
+
     def __init__(self, id, guild, name="c", category=None, overwrites=None):
         self.id, self.guild, self.name, self.category = id, guild, name, category
         self.mention = f"<#{id}>"
@@ -66,6 +69,8 @@ class Channel:
 
 
 class Member:
+    voice = None
+
     def __init__(self, id, guild, bot=False):
         self.id, self.guild, self.bot, self.roles = id, guild, bot, []
         self.mention = f"<@{id}>"
@@ -105,10 +110,20 @@ class Guild:
 def env(monkeypatch, config_fr):
     monkeypatch.setattr("gather.gather.Config.get_conf", lambda *a, **k: config_fr)
     guild = Guild()
-    bot = NS(cog_disabled_in_guild=AsyncMock(return_value=False))
+    bot = NS(
+        cog_disabled_in_guild=AsyncMock(return_value=False),
+        get_valid_prefixes=AsyncMock(return_value=["!"]),
+    )
     general = guild.add("general", category="same")
     author = Member(5, guild)
-    ctx = NS(guild=guild, author=author, channel=general, send=general.send, clean_prefix="!")
+    ctx = NS(
+        guild=guild,
+        author=author,
+        channel=general,
+        send=general.send,
+        defer=AsyncMock(),
+        clean_prefix="!",
+    )
     return NS(cog=Gather(bot), bot=bot, guild=guild, ctx=ctx, author=author, config=config_fr)
 
 
@@ -437,7 +452,95 @@ async def test_slash_commands_respect_disabled_cog(env):
     assert not await env.cog.interaction_check(call)
     names = {c.name: c for c in env.cog.get_app_commands()}
     assert set(names) == {"gathersecret", "gatheradd", "gatherremove"}
+    names.update({c.name: c.app_command for c in env.cog.get_commands() if hasattr(c, "app_command")})
+    assert set(names) == {
+        "gather", "gatherleave", "gatherdone", "gathersecret", "gatheradd", "gatherremove"
+    }
     assert all(c.guild_only for c in names.values())
+
+
+async def run_hybrid(env, command, channel, member, permissions=ALL, **options):
+    """Run a command through discord.py's and Red's own slash command handling."""
+    bot = commands_ext.Bot("!", intents=discord.Intents.none())
+    bot.cog_disabled_in_guild = env.bot.cog_disabled_in_guild
+    bot.get_valid_prefixes = env.bot.get_valid_prefixes
+    bot.is_owner = AsyncMock(return_value=False)
+    bot.loop = asyncio.get_running_loop()
+    bot.verify_permissions_hooks = AsyncMock(return_value=None)
+    errors = []
+    bot.on_command_error = AsyncMock(side_effect=lambda ctx, error: errors.append(error))
+    env.cog.bot = bot
+    # Red's add_cog does this, and marks the permission rules as ready
+    commands.Cog.__init__(env.cog)
+    command = getattr(env.cog, command)
+    for requires in (command.requires, env.cog.requires):
+        requires.ready_event = asyncio.Event()
+        requires.ready_event.set()
+
+    channel.category = None
+
+    done = []
+    response = NS(
+        is_done=lambda: bool(done),
+        defer=AsyncMock(side_effect=lambda **kwargs: done.append(kwargs)),
+        send_message=AsyncMock(),
+    )
+    followup = NS(send=AsyncMock(side_effect=lambda **k: NS(id=next(env.guild.ids), delete=AsyncMock())))
+    click = MagicMock(
+        client=bot, guild=env.guild, user=member, channel=channel, message=None, id=1,
+        data={"type": 1}, response=response, followup=followup, command=command.app_command,
+        app_permissions=permissions, permissions=VIEW, command_failed=False,
+    )
+    click.is_expired.return_value = False
+    click.namespace = discord.app_commands.Namespace.__new__(discord.app_commands.Namespace)
+    click.namespace.__dict__.update(options)
+
+    async def get_context(origin, *, cls=commands.Context):
+        return await commands.Context.from_interaction(origin)
+
+    bot.get_context = get_context
+    await command.app_command._invoke_with_namespace(click, click.namespace)
+    await asyncio.sleep(0)
+    return click, errors
+
+
+async def test_slash_gather(env):
+    before = set(env.guild.channels)
+    click, errors = await run_hybrid(env, "gather", env.ctx.channel, env.author, name="beach")
+    assert errors == []
+    click.response.defer.assert_awaited_once_with(ephemeral=False)
+    (new,) = set(env.guild.channels) - before
+    channel = env.guild.channels[new]
+    assert "Press Join" in click.followup.send.call_args.kwargs["content"]
+    (message_id,) = await message_ids(env, channel)
+    member = Member(6, env.guild)
+    assert (await press(env, member, message_id))[0].startswith("You're in")
+
+
+async def test_slash_leave_and_done_are_private(env):
+    channel = await gather(env)
+    member = Member(6, env.guild)
+    channel.overwrites[member] = ACCESS
+    click, errors = await run_hybrid(env, "gatherleave", channel, member)
+    assert errors == [] and member not in channel.overwrites
+    click.response.defer.assert_awaited_once_with(ephemeral=True)
+
+    click, errors = await run_hybrid(env, "gatherdone", channel, env.author)
+    assert errors == []
+    click.response.defer.assert_awaited_once_with(ephemeral=True)
+    sent = click.followup.send.call_args.kwargs
+    assert isinstance(sent["view"], DoneView) and "`!gatherconfig archive`" in sent["content"]
+
+
+async def test_slash_checks(env):
+    count = len(env.guild.channels)
+    none = discord.Permissions.none()
+    _, errors = await run_hybrid(env, "gather", env.ctx.channel, env.author, none, name="beach")
+    assert isinstance(errors[0], commands.BotMissingPermissions)
+    env.bot.cog_disabled_in_guild.return_value = True
+    click, _ = await run_hybrid(env, "gather", env.ctx.channel, env.author, name="beach")
+    assert "turned off" in click.response.send_message.call_args.args[0]
+    assert len(env.guild.channels) == count
 
 
 async def test_listing_failure_still_gathers(env, board):
@@ -551,7 +654,7 @@ async def test_who_can_use_gatherdone(env, user_id, manages, creator_known, allo
         await env.config.channel(channel).clear()
     user = Member(user_id, env.guild)
     channel.perms[user] = ALL if manages else VIEW
-    ctx = NS(guild=env.guild, author=user, channel=channel, send=AsyncMock(), clean_prefix="!")
+    ctx = NS(**{**vars(env.ctx), "author": user, "channel": channel, "send": AsyncMock()})
     await Gather.gatherdone.callback(env.cog, ctx)
     assert ("view" in ctx.send.call_args.kwargs) is allowed
 

@@ -18,9 +18,11 @@ The bot owner turns on the slash commands with:
 !slash sync
 ```
 
-Update with `!cog update`.
+Update with `!cog update`. If an update adds or changes slash commands, run both `!slash` commands again.
 
 ## gather
+
+`gather`, `gatherleave` and `gatherdone` work with `!` or `/`. With `/`, only you see the replies to `/gatherleave` and `/gatherdone`.
 
 `!gather beach-party` creates a private channel and posts a message with a Join button. Whoever presses it is added to the channel, and pressing it again offers to leave. Anyone can use it.
 

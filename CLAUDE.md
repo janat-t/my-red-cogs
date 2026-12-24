@@ -41,6 +41,8 @@ Permissions, button presses and channel visibility can only be fully checked on 
 - `/gathersecret` channels have no join message. Their entry in `channels` is keyed by the channel's own ID, which no message can match, so nobody can join by button or reaction.
 - `/gatherremove` sets the `BLOCKED` overwrite instead of clearing access, so the Join button refuses that person; `/gatheradd` undoes it. A View Channel denial set by hand looks identical, so `/gatheradd` undoes that too.
 - `!gatherconfig list` replies by DM and leaves out channels the caller can't view, so secret channel names are not leaked. A channel is secret if its own ID is a key in `channels`.
+- `gather`, `gatherleave` and `gatherdone` are hybrid: `!` and `/` share one body. Each defers first, because slash commands must be answered within 3 seconds; `ctx.defer` does nothing for `!`. The defer also decides who sees the reply: public for `gather` (everyone needs the Join button), private for the other two.
+- In a slash command `ctx.clean_prefix` is `/`, so hybrid commands that mention `gatherconfig` must use `get_valid_prefixes`.
 - Red does not check for a disabled cog on slash commands, so `interaction_check` does.
 - `JoinView` is persistent: `cog_load` registers it and `cog_unload` stops it, so a reload does not leave the old cog answering. `post_join` stops the view it sends for the same reason.
 - Per-channel `listing = [board_id, message_id]` stores where a listing is, so it can be deleted after the board changes. `added` marks channels listed with `!gatherconfig add`, which `!gatherdone` must never delete.

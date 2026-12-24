@@ -313,16 +313,18 @@ class Gather(commands.Cog):
             name, category=category, overwrites=overwrites, reason=f"gather by {author}"
         )
 
-    @commands.command()
+    @commands.hybrid_command()
     @commands.guild_only()
     @commands.bot_has_permissions(
         manage_channels=True, manage_roles=True, read_message_history=True
     )
+    @app_commands.describe(name="Name of the new channel")
     async def gather(self, ctx, *, name: commands.Range[str, 1, 100]):
         """Create a private channel that people join with a button.
 
         It is also shown in the list channel, if there is one.
         """
+        await ctx.defer()
         try:
             channel = await self.create_channel(ctx, ctx.author, name)
         except discord.HTTPException:
@@ -436,7 +438,7 @@ class Gather(commands.Cog):
 
         await self.manage_people(interaction, "Who should be removed?", remove)
 
-    @commands.command()
+    @commands.hybrid_command()
     @commands.guild_only()
     @commands.bot_has_permissions(manage_channels=True, manage_roles=True)
     async def gatherdone(self, ctx):
@@ -444,6 +446,9 @@ class Gather(commands.Cog):
 
         For the person who created it, or anyone with Manage Channels.
         """
+        await ctx.defer(ephemeral=True)
+        # As a slash command, ctx.clean_prefix is "/", but gatherconfig only exists with a prefix
+        prefix = (await self.bot.get_valid_prefixes(ctx.guild))[0]
         settings = await self.config.guild(ctx.guild).all()
         if ctx.channel.id not in settings["channels"].values():
             await ctx.send("Run this inside an active channel made by `gather`.")
@@ -451,7 +456,7 @@ class Gather(commands.Cog):
         if await self.config.channel(ctx.channel).added():
             await ctx.send(
                 "This channel wasn't made by `gather`, so I won't close it. An admin can take it "
-                f"off the list with `{ctx.clean_prefix}gatherconfig remove`."
+                f"off the list with `{prefix}gatherconfig remove`."
             )
             return
         if not await self.can_manage(ctx.channel, ctx.author):
@@ -462,14 +467,15 @@ class Gather(commands.Cog):
         if archive:
             text += f"**Archive** moves it to **{archive.name}** and makes it read-only."
         else:
-            text += f"To enable **Archive**, an admin can run `{ctx.clean_prefix}gatherconfig archive`."
+            text += f"To enable **Archive**, an admin can run `{prefix}gatherconfig archive`."
         await ctx.send(text, view=DoneView(self, ctx.author, archive), delete_after=60)
 
-    @commands.command()
+    @commands.hybrid_command()
     @commands.guild_only()
     @commands.bot_has_permissions(manage_roles=True)
     async def gatherleave(self, ctx):
         """Leave this gather channel."""
+        await ctx.defer(ephemeral=True)
         if not await self.is_gather(ctx.channel):
             await ctx.send("Run this inside an active gather channel.")
         elif not ctx.channel.overwrites_for(ctx.author).view_channel:
